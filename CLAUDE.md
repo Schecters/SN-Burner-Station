@@ -18,7 +18,7 @@
 | `AppSettings.cs` | ค่าตั้งทั้งหมด + Load/Save `board_burner.cfg` (key=value) + Validate |
 | `PlcClient.cs` | Modbus TCP (NModbus) + `TryParseAddress` (M=Coil n, D=Register n, X=24576+, Y=40960+ — เหมือน Themister_Real) |
 | `BoardRtuClient.cs` | Modbus RTU บน SerialPort: CRC16, FC03, FC10, retry, ตัด echo |
-| `BoardOperations.cs` | เช็ก board / ล้าง 17 คำสั่ง / Encode-Decode SN (สลับ byte) |
+| `BoardOperations.cs` | เช็ก board / ล้างตาม `ClearRanges` / อ่าน-เขียน register ช่วงใดก็ได้ (แบ่งเฟรมละ ≤ 50) / Encode-Decode SN (สลับ byte) |
 | `BurnWorkflow.cs` | Flow อัตโนมัติ (รอ Trigger → ... → Done) |
 | `SnInbox.cs` | รับ SN จาก Keyence เฉพาะช่วงหลัง Trigger ของชิ้นนั้น |
 | `KeyenceScanner.cs` | คัดลอกจาก Themister_Real |
@@ -36,6 +36,9 @@
 - RS485 คุยได้ทีละ master — ห้ามเปิดโปรแกรมเดิมของ board พร้อมกัน
 
 ## ยังไม่ได้ทำ / ข้อควรรู้
+- Register ที่ล้าง (`ClearRanges`) และเขียน SN (`SnStartRegister` / `SnRegisterCount`) ตั้งเองได้ 0-65535; default ของ `ClearRanges` ต้องได้ 17 คำสั่งเดิมตรงทุก byte (selftest ตรวจ CRC); ความยาว SN สูงสุด = จำนวน register × 2 (เลิกใช้ `SnMaxLength`)
+- Manual มีช่อง Reg / จำนวน แยกจากค่าของ Auto; ช่วงที่ทับ `CheckRegister` (99) เตือนแต่ไม่ห้าม
+- ยังไม่ได้ทดสอบเขียน SN นอก reg 0-31 กับ board จริง
 - ยังไม่ได้ทดสอบ Flow กับ PLC / Keyence จริง และยังไม่ได้รัน `--boardcheck` กับ board (ตอน build ครั้งแรก USB adapter ไม่ได้เสียบ)
 - D100 = 1 เขียนหลังเช็ก board ผ่าน (ก่อนล้าง) ตามที่ขอ; D200 (`BurnResultAddress`) = ผล Burn เขียนตอนจบชิ้นคู่กับ Done (ผ่าน 1 / ไม่ได้ 2)
 - กด Stop ระหว่างทำงาน → ไม่แจ้ง PLC (ไม่เขียน D100 / D200 / M3030)

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,17 +12,11 @@ namespace Board_Burner
     /// </summary>
     public sealed class BoardOperations
     {
-        /// <summary>
-        /// ล้างข้อมูล = เขียน 0 ทับ 17 ช่วง ตามลำดับเดียวกับโปรแกรมเดิม (ช่วงละไม่เกิน 50 register)
-        /// </summary>
-        public static readonly (ushort Start, ushort Count)[] ClearBlocks =
-        {
-            (0, 32),
-            (100, 15),
-            (64, 1), (65, 1), (66, 1), (67, 1), (68, 1),
-            (150, 50), (200, 50), (250, 50), (300, 50), (350, 50),
-            (400, 50), (450, 50), (500, 50), (550, 50), (600, 50),
-        };
+        /// <summary>ค่าเริ่มต้นของช่วงที่ล้าง = 17 คำสั่ง ตามลำดับเดียวกับโปรแกรมเดิม (หลังแบ่งชุดละ 50)</summary>
+        public const string DefaultClearRanges = "0-31,100-114,64,65,66,67,68,150-649";
+
+        /// <summary>โปรแกรมเดิมส่งไม่เกิน 50 register ต่อคำสั่ง → ช่วงที่ยาวกว่านี้แบ่งเป็นหลายคำสั่ง</summary>
+        public const int MaxRegistersPerFrame = 50;
 
         private readonly BoardRtuClient rtu;
         private readonly Func<AppSettings> settings;
@@ -60,39 +56,129 @@ namespace Board_Burner
             return value;
         }
 
-        public async Task ClearAsync(Action<string> progress = null, CancellationToken ct = default(CancellationToken))
+        /// <summary>เขียน 0 ทับช่วงที่ตั้งไว้ใน ClearRanges</summary>
+        /// <returns>จำนวนคำสั่งที่ส่ง (0 = ไม่ได้ตั้งช่วงไว้)</returns>
+        public async Task<int> ClearAsync(Action<string> progress = null, CancellationToken ct = default(CancellationToken))
         {
-            for (int i = 0; i < ClearBlocks.Length; i++)
+            if (!TryParseRanges(settings().ClearRanges, out var blocks, out string error))
+                throw new BoardException("ช่วง Register ที่ล้าง: " + error);
+            await ClearAsync(blocks, progress, ct).ConfigureAwait(false);
+            return blocks.Count;
+        }
+
+        /// <summary>เขียน 0 ทับ blocks ที่กำหนด (จาก TryParseRanges / SplitRange)</summary>
+        public async Task ClearAsync(IReadOnlyList<(ushort Start, ushort Count)> blocks, Action<string> progress, CancellationToken ct)
+        {
+            for (int i = 0; i < blocks.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                var (start, count) = ClearBlocks[i];
-                progress?.Invoke($"ล้าง {i + 1}/{ClearBlocks.Length}: register {start}-{start + count - 1}");
+                var (start, count) = blocks[i];
+                progress?.Invoke($"ล้าง {i + 1}/{blocks.Count}: register {RangeText(start, count)}");
                 try
                 {
                     await rtu.WriteMultipleAsync(start, new ushort[count]).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    throw new BoardException($"ล้างคำสั่งที่ {i + 1}/{ClearBlocks.Length} (register {start}-{start + count - 1}) ไม่สำเร็จ: {ex.Message}");
+                    throw new BoardException($"ล้างคำสั่งที่ {i + 1}/{blocks.Count} (register {RangeText(start, count)}) ไม่สำเร็จ: {ex.Message}");
                 }
             }
         }
 
-        public async Task WriteSnAsync(string sn)
+        /// <summary>เขียน SN ตาม register ที่ตั้งไว้ (Auto)</summary>
+        public Task WriteSnAsync(string sn)
         {
             AppSettings s = settings();
-            string error = ValidateSn(sn, s.SnMaxLength);
-            if (error != null) throw new BoardException(error);
-            ushort[] regs = EncodeSn(sn, s.SnRegisterCount, s.SnSwapBytes);
-            await rtu.WriteMultipleAsync((ushort)s.SnStartRegister, regs).ConfigureAwait(false);
+            return WriteSnAsync(sn, s.SnStartRegister, s.SnRegisterCount);
         }
 
-        public async Task<string> ReadSnAsync()
+        public async Task WriteSnAsync(string sn, int start, int count)
+        {
+            string error = CheckRange(start, count) ?? ValidateSn(sn, count * 2);
+            if (error != null) throw new BoardException(error);
+            ushort[] regs = EncodeSn(sn, count, settings().SnSwapBytes);
+            int done = 0;
+            foreach (var (blockStart, blockCount) in SplitRange(start, count))
+            {
+                var part = new ushort[blockCount];
+                Array.Copy(regs, done, part, 0, blockCount);
+                await rtu.WriteMultipleAsync(blockStart, part).ConfigureAwait(false);
+                done += blockCount;
+            }
+        }
+
+        /// <summary>อ่าน SN จาก register ที่ตั้งไว้ (Auto)</summary>
+        public Task<string> ReadSnAsync()
         {
             AppSettings s = settings();
-            ushort[] regs = await rtu.ReadHoldingAsync((ushort)s.SnStartRegister, (ushort)s.SnRegisterCount).ConfigureAwait(false);
-            return DecodeSn(regs, s.SnSwapBytes);
+            return ReadSnAsync(s.SnStartRegister, s.SnRegisterCount);
         }
+
+        public async Task<string> ReadSnAsync(int start, int count)
+        {
+            return DecodeSn(await ReadRegistersAsync(start, count).ConfigureAwait(false), settings().SnSwapBytes);
+        }
+
+        public async Task<ushort[]> ReadRegistersAsync(int start, int count)
+        {
+            string error = CheckRange(start, count);
+            if (error != null) throw new BoardException(error);
+            var all = new List<ushort>(count);
+            foreach (var (blockStart, blockCount) in SplitRange(start, count))
+                all.AddRange(await rtu.ReadHoldingAsync(blockStart, blockCount).ConfigureAwait(false));
+            return all.ToArray();
+        }
+
+        // ---------------- ช่วง Register ----------------
+
+        /// <summary>null = ใช้ได้ (Modbus มี register 0-65535)</summary>
+        public static string CheckRange(int start, int count)
+        {
+            if (start < 0 || start > 65535) return "Register เริ่มต้องอยู่ระหว่าง 0-65535";
+            if (count < 1) return "จำนวน Register ต้องไม่น้อยกว่า 1";
+            if (count > 65536 - start) return $"เริ่มที่ {start} จำนวน {count} เกิน register สุดท้าย (65535)";
+            return null;
+        }
+
+        /// <summary>แบ่งช่วงเป็นคำสั่งละไม่เกิน MaxRegistersPerFrame (ต้องผ่าน CheckRange แล้ว)</summary>
+        public static List<(ushort Start, ushort Count)> SplitRange(int start, int count)
+        {
+            var blocks = new List<(ushort Start, ushort Count)>();
+            for (int done = 0; done < count; done += MaxRegistersPerFrame)
+                blocks.Add(((ushort)(start + done), (ushort)Math.Min(MaxRegistersPerFrame, count - done)));
+            return blocks;
+        }
+
+        /// <summary>"1-5" / "0-31,100-114,64" → คำสั่งตามลำดับที่พิมพ์ (ว่าง = ไม่มีคำสั่ง)</summary>
+        public static bool TryParseRanges(string text, out List<(ushort Start, ushort Count)> blocks, out string error)
+        {
+            blocks = new List<(ushort Start, ushort Count)>();
+            error = null;
+            if (string.IsNullOrWhiteSpace(text)) return true;
+            foreach (string raw in text.Split(','))
+            {
+                string[] ends = raw.Split('-');
+                if (ends.Length > 2 || !TryParseRegister(ends[0], out ushort first) || !TryParseRegister(ends[ends.Length - 1], out ushort last))
+                {
+                    error = $"'{raw.Trim()}' ไม่ถูกต้อง (ใช้รูปแบบ 1-5 หรือ 0-31,100-114 และอยู่ระหว่าง 0-65535)";
+                    return false;
+                }
+                if (last < first)
+                {
+                    error = $"'{raw.Trim()}' ตัวแรกต้องไม่มากกว่าตัวหลัง";
+                    return false;
+                }
+                blocks.AddRange(SplitRange(first, last - first + 1));
+            }
+            return true;
+        }
+
+        private static bool TryParseRegister(string text, out ushort value) =>
+            ushort.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+
+        public static bool Contains(int start, int count, int register) => register >= start && register < start + count;
+
+        public static string RangeText(int start, int count) => count == 1 ? start.ToString() : $"{start}-{start + count - 1}";
 
         // ---------------- แปลง SN ----------------
 
@@ -101,7 +187,7 @@ namespace Board_Burner
         {
             if (string.IsNullOrEmpty(sn)) return "SN ว่าง";
             if (string.Equals(sn.Trim(), "ERROR", StringComparison.OrdinalIgnoreCase)) return "Keyence อ่าน QR ไม่ได้ (ERROR)";
-            if (sn.Length > maxLength) return $"SN ยาว {sn.Length} ตัว เกิน {maxLength} ตัว";
+            if (sn.Length > maxLength) return $"SN ยาว {sn.Length} ตัว เกิน {maxLength} ตัว ({maxLength / 2} register)";
             foreach (char c in sn)
                 if (c < 0x20 || c > 0x7E) return $"SN มีตัวอักษรที่ไม่ใช่ ASCII ('{c}')";
             return null;

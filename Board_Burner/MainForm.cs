@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -44,7 +45,9 @@ namespace Board_Burner
         private readonly Button btnPlc = new Button(), btnBoard = new Button(), btnKeyence = new Button(), btnConnectAll = new Button();
         private readonly Button btnAuto = new Button();
         private readonly Label lblLastSn = new Label(), lblLastResult = new Label(), lblCount = new Label();
-        private readonly Button btnCheck = new Button(), btnReadSn = new Button(), btnClear = new Button(), btnWriteSn = new Button();
+        private readonly Button btnCheck = new Button(), btnReadSn = new Button(), btnClear = new Button(), btnClearRange = new Button(), btnWriteSn = new Button();
+        private readonly NumericUpDown numStart = new NumericUpDown { Minimum = 0, Maximum = 65535 };
+        private readonly NumericUpDown numCount = new NumericUpDown { Minimum = 1, Maximum = 65536 };
         private readonly TextBox txtSn = new TextBox();
         private readonly Label lblManual = new Label();
         private readonly ListBox lstLog = new ListBox();
@@ -238,25 +241,47 @@ namespace Board_Burner
             var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 4 };
             for (int i = 0; i < 3; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             StyleButton(btnCheck, "Check Board", ColIdle, 0);
-            StyleButton(btnReadSn, "Read SN", ColIdle, 0);
+            StyleButton(btnReadSn, "Read", ColIdle, 0);
             StyleButton(btnClear, "Clear Board", ColError, 0);
+            StyleButton(btnClearRange, "Clear ช่วงนี้", ColError, 0);
             StyleButton(btnWriteSn, "Write SN", ColWaiting, 0);
-            foreach (var b in new[] { btnCheck, btnReadSn, btnClear, btnWriteSn }) b.Dock = DockStyle.Fill;
+            foreach (var b in new[] { btnCheck, btnReadSn, btnClear, btnClearRange, btnWriteSn }) b.Dock = DockStyle.Fill;
 
             t.Controls.Add(btnCheck, 0, 0);
             t.Controls.Add(btnReadSn, 1, 0);
             t.Controls.Add(btnClear, 2, 0);
 
-            t.Controls.Add(new Label { Text = "SN ที่จะเขียน:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
-            txtSn.Dock = DockStyle.Fill;
+            var range = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0) };
+            range.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            range.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            range.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            range.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            range.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            numStart.Anchor = numCount.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            range.Controls.Add(new Label { Text = "Reg", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0) }, 0, 0);
+            range.Controls.Add(numStart, 1, 0);
+            range.Controls.Add(new Label { Text = "จำนวน", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0) }, 2, 0);
+            range.Controls.Add(numCount, 3, 0);
+            ResetManualRange();
+            t.Controls.Add(range, 0, 1);
+            t.SetColumnSpan(range, 2);
+            t.Controls.Add(btnClearRange, 2, 1);
+
+            var snRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
+            snRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            snRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            snRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            txtSn.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             txtSn.Font = new Font("Consolas", 11f);
-            t.Controls.Add(txtSn, 0, 2);
-            t.SetColumnSpan(txtSn, 2);
+            snRow.Controls.Add(new Label { Text = "SN", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0) }, 0, 0);
+            snRow.Controls.Add(txtSn, 1, 0);
+            t.Controls.Add(snRow, 0, 2);
+            t.SetColumnSpan(snRow, 2);
             t.Controls.Add(btnWriteSn, 2, 2);
 
             lblManual.Dock = DockStyle.Fill;
@@ -270,39 +295,90 @@ namespace Board_Burner
                 ushort v = await board.CheckConnectionAsync();
                 return $"board ตอบปกติ (register {settings.CheckRegister} = {v})";
             });
-            btnReadSn.Click += async (s, e) => await ManualAsync("Read SN", async () =>
+            btnReadSn.Click += async (s, e) =>
             {
-                string sn = await board.ReadSnAsync();
-                return sn.Length == 0 ? "SN บน board: (ว่าง)" : $"SN บน board: \"{sn}\" ({sn.Length} ตัว)";
-            });
+                if (!TryGetManualRange(out int start, out int count)) return;
+                await ManualAsync("Read", async () =>
+                {
+                    ushort[] regs = await board.ReadRegistersAsync(start, count);
+                    for (int i = 0; i < regs.Length; i += 10)
+                    {
+                        int n = Math.Min(10, regs.Length - i);
+                        AddLog($"register {BoardOperations.RangeText(start + i, n)} (hex): "
+                            + string.Join(" ", Array.ConvertAll(new ArraySegment<ushort>(regs, i, n).ToArray(), r => r.ToString("X4"))));
+                    }
+                    string where = $"register {BoardOperations.RangeText(start, count)}: ";
+                    string text = BoardOperations.DecodeSn(regs, settings.SnSwapBytes);
+                    if (text.Length == 0) return where + "(ว่าง)";
+                    foreach (char c in text)
+                        if (c < 0x20 || c > 0x7E) return where + "ไม่ใช่ข้อความ — ดูค่า hex ใน Log";
+                    return where + $"\"{text}\" ({text.Length} ตัว)";
+                });
+            };
             btnClear.Click += async (s, e) =>
             {
-                if (!Confirm("ล้างข้อมูลบน board ทั้งหมด (17 คำสั่ง)?\nข้อมูลจะถูกลบจริง")) return;
-                await ManualAsync("Clear Board", async () =>
+                string ranges = settings.ClearRanges;
+                if (string.IsNullOrWhiteSpace(ranges))
                 {
-                    await board.ClearAsync(AddLog);
-                    return $"ล้าง board เสร็จ ({BoardOperations.ClearBlocks.Length} คำสั่ง)";
+                    MessageBox.Show("ยังไม่ได้ตั้ง \"ช่วง Register ที่ล้าง\" ใน Tab ตั้งค่า", "Clear Board", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                if (!Confirm($"ล้างข้อมูลบน board ตามที่ตั้งค่าไว้?\nregister {ranges}\nข้อมูลจะถูกลบจริง")) return;
+                await ManualAsync("Clear Board", async () => $"ล้าง board เสร็จ ({await board.ClearAsync(AddLog)} คำสั่ง)");
+            };
+            btnClearRange.Click += async (s, e) =>
+            {
+                if (!TryGetManualRange(out int start, out int count)) return;
+                string where = BoardOperations.RangeText(start, count);
+                if (!Confirm($"ล้าง register {where}?\nข้อมูลจะถูกลบจริง" + CheckRegisterWarning(start, count))) return;
+                await ManualAsync("Clear ช่วงนี้", async () =>
+                {
+                    await board.ClearAsync(BoardOperations.SplitRange(start, count), AddLog, CancellationToken.None);
+                    return $"ล้าง register {where} เสร็จ";
                 });
             };
             btnWriteSn.Click += async (s, e) =>
             {
+                if (!TryGetManualRange(out int start, out int count)) return;
                 string sn = txtSn.Text;
-                string err = BoardOperations.ValidateSn(sn, settings.SnMaxLength);
+                string err = BoardOperations.ValidateSn(sn, count * 2);
                 if (err != null) { MessageBox.Show(err, "SN ไม่ถูกต้อง", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-                if (!Confirm($"เขียน SN \"{sn}\" ({sn.Length} ตัว) ลง board?")) return;
+                string where = BoardOperations.RangeText(start, count);
+                if (!Confirm($"เขียน SN \"{sn}\" ({sn.Length} ตัว) ลง register {where}?\n(ส่วนที่เหลือในช่วงนี้เติม 0)" + CheckRegisterWarning(start, count))) return;
                 await ManualAsync("Write SN", async () =>
                 {
-                    await board.WriteSnAsync(sn);
-                    if (!settings.VerifyAfterWrite) return $"เขียน SN \"{sn}\" แล้ว";
-                    string back = await board.ReadSnAsync();
+                    await board.WriteSnAsync(sn, start, count);
+                    if (!settings.VerifyAfterWrite) return $"เขียน SN \"{sn}\" ที่ register {where} แล้ว";
+                    string back = await board.ReadSnAsync(start, count);
                     if (back != sn) throw new BoardException($"อ่านกลับได้ \"{back}\" ไม่ตรงกับ \"{sn}\"");
-                    return $"เขียน SN \"{sn}\" แล้ว อ่านกลับตรงกัน";
+                    return $"เขียน SN \"{sn}\" ที่ register {where} แล้ว อ่านกลับตรงกัน";
                 });
             };
 
             g.Controls.Add(t);
             return g;
         }
+
+        /// <summary>ช่อง Reg / จำนวน ของ Manual เริ่มจากค่าของ SN ในตั้งค่า (แก้แล้วไม่กระทบ Auto)</summary>
+        private void ResetManualRange()
+        {
+            numStart.Value = Math.Max(numStart.Minimum, Math.Min(numStart.Maximum, settings.SnStartRegister));
+            numCount.Value = Math.Max(numCount.Minimum, Math.Min(numCount.Maximum, settings.SnRegisterCount));
+        }
+
+        private bool TryGetManualRange(out int start, out int count)
+        {
+            start = (int)numStart.Value;
+            count = (int)numCount.Value;
+            string err = BoardOperations.CheckRange(start, count);
+            if (err != null) MessageBox.Show(err, "Register ไม่ถูกต้อง", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return err == null;
+        }
+
+        private string CheckRegisterWarning(int start, int count) =>
+            BoardOperations.Contains(start, count, settings.CheckRegister)
+                ? $"\n\n⚠ ช่วงนี้ทับ register {settings.CheckRegister} ที่ใช้เช็ก board — หลังจากนี้อาจเช็ก board ไม่ผ่าน"
+                : "";
 
         private static Label Lamp() => new Label { Text = "●", AutoSize = true, Font = new Font("Segoe UI", 16f), ForeColor = ColLampOff };
 
@@ -635,6 +711,11 @@ namespace Board_Burner
                 return;
             }
 
+            BoardOperations.TryParseRanges(editing.ClearRanges, out var clearBlocks, out _);
+            bool hitsCheck = BoardOperations.Contains(editing.SnStartRegister, editing.SnRegisterCount, editing.CheckRegister);
+            foreach (var (start, count) in clearBlocks) hitsCheck |= BoardOperations.Contains(start, count, editing.CheckRegister);
+            if (hitsCheck && !Confirm($"ช่วงที่ล้าง / เขียน SN ทับ register {editing.CheckRegister} ที่ใช้เช็ก board\nชิ้นถัดไปอาจเช็ก board ไม่ผ่าน — บันทึกต่อ?")) return;
+
             AppSettings old = settings;
             AppSettings next = editing.Clone();
             next.LastAutoRunning = old.LastAutoRunning;
@@ -649,6 +730,7 @@ namespace Board_Burner
             }
             settings = next;
             AddLog("บันทึกค่าตั้งแล้ว");
+            if (old.SnStartRegister != next.SnStartRegister || old.SnRegisterCount != next.SnRegisterCount) ResetManualRange();
 
             // ค่าการเชื่อมต่อเปลี่ยน → ต่อใหม่ด้วยค่าใหม่
             if (old.PlcIp != next.PlcIp || old.PlcPort != next.PlcPort || old.PlcSlaveId != next.PlcSlaveId)
@@ -693,8 +775,8 @@ namespace Board_Burner
             btnAuto.BackColor = running ? ColError : ColOk;
 
             bool manualOk = !running && !manualBusy;
-            foreach (var b in new[] { btnCheck, btnReadSn, btnClear, btnWriteSn }) b.Enabled = manualOk;
-            txtSn.Enabled = manualOk;
+            foreach (var b in new[] { btnCheck, btnReadSn, btnClear, btnClearRange, btnWriteSn }) b.Enabled = manualOk;
+            txtSn.Enabled = numStart.Enabled = numCount.Enabled = manualOk;
 
             grid.Enabled = !running;
             btnSave.Enabled = btnRevert.Enabled = btnDefault.Enabled = !running;

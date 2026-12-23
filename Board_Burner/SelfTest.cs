@@ -27,14 +27,34 @@ namespace Board_Burner
                 "A5 E4", "FF 02", "A8 90", "A9 41", "A9 72", "A8 A3", "A9 14",
                 "54 83", "64 0C", "51 EA", "66 EB", "39 A6", "05 B5", "EF AD", "6C 39", "95 B1", "10 6B",
             };
-            Check("clear = 17 blocks", BoardOperations.ClearBlocks.Length == 17, BoardOperations.ClearBlocks.Length.ToString());
-            for (int i = 0; i < BoardOperations.ClearBlocks.Length; i++)
+            BoardOperations.TryParseRanges(new AppSettings().ClearRanges, out var clearBlocks, out _);
+            Check("clear = 17 blocks", clearBlocks.Count == 17, clearBlocks.Count.ToString());
+            for (int i = 0; i < clearBlocks.Count; i++)
             {
-                var (start, count) = BoardOperations.ClearBlocks[i];
+                var (start, count) = clearBlocks[i];
                 byte[] f = BoardRtuClient.BuildWriteMultiple(1, start, new ushort[count]);
                 string tail = BoardRtuClient.Hex(f.Skip(f.Length - 2).ToArray());
                 Check($"clear #{i + 1} reg {start}+{count} CRC", tail == clearCrc[i], $"{tail} (ต้องเป็น {clearCrc[i]})");
             }
+
+            // ช่วง Register ที่กำหนดเอง
+            CheckRanges("1-5", "1+5");
+            CheckRanges(" 7 , 1 - 5 ", "7+1 1+5");
+            CheckRanges("10-129", "10+50 60+50 110+20");
+            CheckRanges("65535", "65535+1");
+            CheckRanges("", "");
+            foreach (string bad in new[] { "5-1", "abc", "70000", "1-", "-5", "1-2-3", "1,,2" })
+                CheckRanges(bad, null);
+            Check("range 0+65536 ใช้ได้", BoardOperations.CheckRange(0, 65536) == null, null);
+            Check("range 65535+2 เกิน", BoardOperations.CheckRange(65535, 2) != null, null);
+            Expect("SN ABC12345 ที่ reg 1-5", BoardRtuClient.BuildWriteMultiple(1, 1, BoardOperations.EncodeSn("ABC12345", 5, true)).Take(17).ToArray(),
+                "01 10 00 01 00 05 0A 42 41 31 43 33 32 35 34 00 00");
+            string sn200 = string.Concat(Enumerable.Range(0, 200).Select(i => (char)('A' + i % 26)));
+            Check("SN 200 ตัวใน 100 register", BoardOperations.ValidateSn(sn200, 200) == null
+                && BoardOperations.DecodeSn(BoardOperations.EncodeSn(sn200, 100, true), true) == sn200, null);
+            Check("SN 11 ตัวใน 5 register → Error", BoardOperations.ValidateSn(new string('A', 11), 10) != null, null);
+            Check("settings: register เกิน 65535 → Error", new AppSettings { SnStartRegister = 65530, SnRegisterCount = 32 }.Validate() != null, null);
+            Check("settings: ช่วงล้างผิด → Error", new AppSettings { ClearRanges = "5-1" }.Validate() != null, null);
 
             // SN (สลับ byte)
             Expect("SN ABC12345 (5 regs)",
@@ -104,12 +124,13 @@ namespace Board_Burner
 
             // ค่าตั้ง: Save → Load ต้องได้ค่าเดิม
             string tmp = Path.Combine(Path.GetTempPath(), "board_burner_selftest.cfg");
-            var s = new AppSettings { PlcIp = "10.1.2.3", TriggerAddress = "M100", ResultOkValue = 7, BurnResultAddress = "D300", Parity = System.IO.Ports.Parity.Odd, SnSwapBytes = false, CheckExpectedValue = "" };
+            var s = new AppSettings { PlcIp = "10.1.2.3", TriggerAddress = "M100", ResultOkValue = 7, BurnResultAddress = "D300", Parity = System.IO.Ports.Parity.Odd, SnSwapBytes = false, CheckExpectedValue = "", ClearRanges = "1-5", SnStartRegister = 1, SnRegisterCount = 200 };
             s.Save(tmp);
             AppSettings l = AppSettings.Load(tmp);
             File.Delete(tmp);
             Check("settings round-trip", l.PlcIp == "10.1.2.3" && l.TriggerAddress == "M100" && l.ResultOkValue == 7 && l.BurnResultAddress == "D300"
-                && l.Parity == System.IO.Ports.Parity.Odd && !l.SnSwapBytes && l.CheckExpectedValue == "", null);
+                && l.Parity == System.IO.Ports.Parity.Odd && !l.SnSwapBytes && l.CheckExpectedValue == ""
+                && l.ClearRanges == "1-5" && l.SnStartRegister == 1 && l.SnRegisterCount == 200 && l.Validate() == null, null);
             Check("default settings valid", new AppSettings().Validate() == null, new AppSettings().Validate());
 
             output.AppendLine(failed == 0 ? "ALL PASS" : $"FAILED: {failed}");
@@ -180,6 +201,14 @@ namespace Board_Burner
         {
             string a = BoardRtuClient.Hex(actual);
             Check(name, a == expectedHex, a == expectedHex ? null : $"ได้ {a}\n         ต้องเป็น {expectedHex}");
+        }
+
+        /// <param name="want">"start+count ..." หรือ null = ต้องไม่ผ่าน</param>
+        private static void CheckRanges(string text, string want)
+        {
+            string got = BoardOperations.TryParseRanges(text, out var blocks, out _)
+                ? string.Join(" ", blocks.Select(b => $"{b.Start}+{b.Count}")) : null;
+            Check($"ranges '{text}'", got == want, got ?? "(ไม่ผ่าน)");
         }
 
         private static void CheckAddr(string text, ushort addr, PlcArea area)

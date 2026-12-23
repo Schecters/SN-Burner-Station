@@ -88,18 +88,18 @@ namespace Board_Burner
         [Category("3. Board COM (RS485)"), DisplayName("เช็ก: ค่าที่ต้องได้"), Description("ค่าที่ register เช็กต้องเป็น (263) — เว้นว่าง = แค่ board ตอบก็ผ่าน")]
         public string CheckExpectedValue { get; set; } = "263";
 
+        [Category("3. Board COM (RS485)"), DisplayName("ช่วง Register ที่ล้าง"), Description("เขียน 0 ทับตามลำดับที่พิมพ์ เช่น 1-5 หรือ 0-31,100-114 (0-65535) — เว้นว่าง = ไม่ล้าง / ค่า Default = 17 คำสั่งเหมือนโปรแกรมเดิม")]
+        public string ClearRanges { get; set; } = BoardOperations.DefaultClearRanges;
+
         // ---------------- SN ----------------
-        [Category("4. Serial Number"), DisplayName("Register เริ่ม")]
+        [Category("4. Serial Number"), DisplayName("Register เริ่ม"), Description("เขียน / อ่าน SN เริ่มที่ register ไหน (0-65535)")]
         public int SnStartRegister { get; set; } = 0;
 
-        [Category("4. Serial Number"), DisplayName("จำนวน Register"), Description("32 register = 64 ตัวอักษร (ส่วนที่เหลือเติม 0)")]
+        [Category("4. Serial Number"), DisplayName("จำนวน Register"), Description("1 register = 2 ตัวอักษร เช่น 32 register = 64 ตัว (ส่วนที่เหลือเติม 0) — SN ยาวเกินนี้ = Error")]
         public int SnRegisterCount { get; set; } = 32;
 
         [Category("4. Serial Number"), DisplayName("สลับ byte"), Description("board เก็บ 2 ตัวอักษรต่อ register แบบสลับ byte (\"AB\" ส่งเป็น 42 41) — ต้องเปิดไว้")]
         public bool SnSwapBytes { get; set; } = true;
-
-        [Category("4. Serial Number"), DisplayName("ความยาวสูงสุด"), Description("SN ยาวเกินนี้ = Error (ต้องไม่เกิน จำนวน Register × 2)")]
-        public int SnMaxLength { get; set; } = 64;
 
         [Category("4. Serial Number"), DisplayName("อ่านกลับตรวจ"), Description("เขียนเสร็จแล้วอ่านกลับมาเทียบว่าตรงกัน")]
         public bool VerifyAfterWrite { get; set; } = true;
@@ -155,9 +155,9 @@ namespace Board_Burner
             if (PlcPollMs < 20) errors.Add("Poll ต้องไม่น้อยกว่า 20 ms");
             if (BoardTimeoutMs < 50) errors.Add("รอคำตอบ board ต้องไม่น้อยกว่า 50 ms");
             if (BoardRetries < 0 || BoardRetries > 10) errors.Add("ส่งซ้ำต้องอยู่ระหว่าง 0-10");
-            if (SnRegisterCount < 1 || SnRegisterCount > 123) errors.Add("จำนวน Register ของ SN ต้องอยู่ระหว่าง 1-123");
-            if (SnMaxLength < 1 || SnMaxLength > SnRegisterCount * 2) errors.Add($"ความยาว SN สูงสุดต้องอยู่ระหว่าง 1-{SnRegisterCount * 2}");
-            if (SnStartRegister < 0 || SnStartRegister + SnRegisterCount > 65536) errors.Add("Register เริ่มของ SN ไม่ถูกต้อง");
+            string snRange = BoardOperations.CheckRange(SnStartRegister, SnRegisterCount);
+            if (snRange != null) errors.Add("Register ของ SN: " + snRange);
+            if (!BoardOperations.TryParseRanges(ClearRanges, out _, out string clearError)) errors.Add("ช่วง Register ที่ล้าง: " + clearError);
             if (CheckRegister < 0 || CheckRegister > 65535) errors.Add("Register เช็ก board ต้องอยู่ระหว่าง 0-65535");
             if (!string.IsNullOrWhiteSpace(CheckExpectedValue) && !ushort.TryParse(CheckExpectedValue.Trim(), out _))
                 errors.Add("ค่าที่ต้องได้จากการเช็ก board ต้องเป็นตัวเลข 0-65535 หรือเว้นว่าง");

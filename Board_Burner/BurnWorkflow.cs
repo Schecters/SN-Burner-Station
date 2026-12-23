@@ -9,7 +9,7 @@ namespace Board_Burner
 
     /// <summary>
     /// Flow อัตโนมัติ (1 รอบ Trigger = 1 ชิ้น):
-    ///   รอ Trigger (M3031) 0→1 → เช็ก board (reg 99) → Result (D100) = OK → ล้าง board 17 คำสั่ง
+    ///   รอ Trigger (M3031) 0→1 → เช็ก board (reg 99) → Result (D100) = OK → ล้าง board ตาม ClearRanges
     ///   → รอ SN จาก Keyence → เขียน SN + อ่านกลับตรวจ → Burn Result (D200) = OK (1) → Done (M3030) = 1
     ///   → รอ Trigger = 0 (PLC เคลียร์เอง)
     ///   ผิดพลาดทุกจุด → Result = Error (2), Burn Result = Error (2) → Done = 1
@@ -160,8 +160,10 @@ namespace Board_Burner
 
                 stage = "ล้าง board";
                 Step("กำลังล้างข้อมูลบน board", StepKind.Busy);
-                await board.ClearAsync(null, ct).ConfigureAwait(false);
-                Log?.Invoke($"ล้าง board ครบ {BoardOperations.ClearBlocks.Length} คำสั่ง");
+                int cleared = await board.ClearAsync(null, ct).ConfigureAwait(false);
+                Log?.Invoke(cleared > 0
+                    ? $"ล้าง board ครบ {cleared} คำสั่ง (register {s.ClearRanges})"
+                    : "ไม่ได้ตั้งช่วง Register ที่ล้าง → ข้ามการล้าง");
 
                 stage = "รอ SN";
                 Step($"รอ SN จาก Keyence (≤ {s.SnWaitSeconds} วินาที)", StepKind.Waiting);
@@ -172,7 +174,7 @@ namespace Board_Burner
                     throw new TimeoutException($"ไม่ได้รับ SN จาก Keyence ภายใน {s.SnWaitSeconds} วินาที");
                 }
                 Log?.Invoke($"ได้ SN: {sn}");
-                string snError = BoardOperations.ValidateSn(sn, s.SnMaxLength);
+                string snError = BoardOperations.ValidateSn(sn, s.SnRegisterCount * 2);
                 if (snError != null) throw new BoardException(snError);
 
                 stage = "Burn SN";
@@ -183,6 +185,7 @@ namespace Board_Burner
                     string readBack = await board.ReadSnAsync().ConfigureAwait(false);
                     if (readBack != sn) throw new BoardException($"อ่านกลับได้ \"{readBack}\" ไม่ตรงกับ \"{sn}\"");
                 }
+                Log?.Invoke($"เขียน SN ที่ register {BoardOperations.RangeText(s.SnStartRegister, s.SnRegisterCount)} แล้ว");
                 ok = true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
